@@ -5,7 +5,7 @@ branding:
   color: green
 inputs:
   token:
-    description: Token that pushes, opens issues, and starts the release workflow
+    description: Token that pushes, opens pull requests, and starts the release workflow
     default: ${{ github.token }}
 runs:
   using: composite

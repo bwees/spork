@@ -39,12 +39,21 @@ type operation struct {
 	Target  Point    `json:"target"`
 	Patches []string `json:"patches"`
 	Want    string   `json:"want,omitempty"`
+
+	KeepMarkers bool       `json:"keepMarkers,omitempty"`
+	Conflicts   []Conflict `json:"conflicts,omitempty"`
+}
+
+type Conflict struct {
+	Patch string   `json:"patch"`
+	Files []string `json:"files"`
 }
 
 type Result struct {
-	Point   Point
-	Removed []string
-	Landed  bool
+	Point     Point
+	Removed   []string
+	Conflicts []Conflict
+	Landed    bool
 }
 
 type ConflictError struct {
@@ -200,6 +209,13 @@ func (f *Fork) advance(ctx context.Context, op operation, rebase error, verify b
 	if err != nil {
 		return Result{}, err
 	}
+	if op.KeepMarkers {
+		op.Conflicts = append(op.Conflicts, Conflict{Patch: patch, Files: files})
+		if err := f.writeOperation(ctx, op); err != nil {
+			return Result{}, err
+		}
+		return f.advance(ctx, op, resolved(ctx, wt), verify)
+	}
 	return Result{}, &ConflictError{Patch: patch, Point: op.Target, Files: files, Worktree: wt.Dir}
 }
 
@@ -232,11 +248,15 @@ func (f *Fork) Continue(ctx context.Context, verify bool) (Result, error) {
 			return Result{}, fmt.Errorf("%s still has conflict markers", filepath.Join(wt.Dir, file))
 		}
 	}
+	return f.advance(ctx, op, resolved(ctx, wt), verify)
+}
+
+func resolved(ctx context.Context, wt *git.Repo) error {
 	if _, err := wt.Run(ctx, "add", "--all"); err != nil {
-		return Result{}, err
+		return err
 	}
-	_, err = wt.Run(ctx, "rebase", "--continue")
-	return f.advance(ctx, op, err, verify)
+	_, err := wt.Run(ctx, "rebase", "--continue")
+	return err
 }
 
 func (f *Fork) Abort(ctx context.Context) error {
@@ -257,7 +277,7 @@ func (f *Fork) finish(ctx context.Context, op operation, verify bool) (Result, e
 	if err != nil {
 		return Result{}, err
 	}
-	result := Result{Point: op.Target}
+	result := Result{Point: op.Target, Conflicts: op.Conflicts}
 	lock := Lock{Point: op.Target, Patches: []string{}}
 	for _, id := range op.Patches {
 		if len(diffs[id]) > 0 {
@@ -279,7 +299,7 @@ func (f *Fork) finish(ctx context.Context, op operation, verify bool) (Result, e
 		}
 		return result, f.Abort(ctx)
 	}
-	if err := f.land(ctx, wt, op, lock, diffs, result.Removed, verify); err != nil {
+	if err := f.land(ctx, wt, op, lock, diffs, result.Removed, verify && len(op.Conflicts) == 0); err != nil {
 		return Result{}, err
 	}
 	result.Landed = true

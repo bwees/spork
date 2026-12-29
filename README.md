@@ -2,7 +2,7 @@
 
 Keep your changes on top of upstream.
 
-spork saves each of your changes as a patch in the fork. When upstream publishes a release, it puts the patches on top of the new code. If a patch conflicts, it opens an issue, and you fix the conflict on your computer.
+spork saves each of your changes as a patch in the fork. When upstream publishes a release, it puts the patches on top of the new code. If a patch conflicts, it opens a pull request with the conflict, and you fix it there.
 
 ## Install
 
@@ -20,7 +20,6 @@ Run these commands in a clone of the fork, on its default branch:
 spork init --verify "go test ./..."
 spork save my-feature -m "What the change is for, and why."
 git add -A && git commit -m "chore: set up spork" && git push
-gh repo edit --enable-issues
 ```
 
 If the fork has more than one feature, save each one. Start with the oldest:
@@ -31,7 +30,10 @@ spork save login -m "Sign in with a passkey." --commits a1b2c3d..e4f5a6b
 spork save the-rest -m "Use our logo." assets/ src/logo.ts
 ```
 
-GitHub disables the workflows of a new fork. Enable them in the Actions tab of the fork.
+Then change two GitHub settings of the fork:
+
+- In the Actions tab, enable the workflows.
+- In Settings, Actions, General, let GitHub Actions create pull requests.
 
 ## Commands
 
@@ -68,7 +70,18 @@ The files in `.github/workflows` belong to the fork. spork does not change them,
 
 ## GitHub Actions
 
-`spork init` writes `.github/workflows/spork.yml`. It runs every 6 hours, and when you push a change to `.spork`.
+`spork init` writes `.github/workflows/spork.yml`. It runs every 6 hours, and when you push a change to `.spork`. A clean sync goes directly to the default branch.
+
+If a patch conflicts or `verify` fails, the Action opens a draft pull request from the `spork/sync` branch. Fix the code on that branch, and save it in the patch:
+
+```sh
+git fetch && git switch spork/sync
+# fix the files
+spork save dark-mode
+git add -A && git commit -m "fix: resolve the conflicts" && git push
+```
+
+The Action does not change the branch after you push to it.
 
 `verify` runs code from upstream in the same job that has the write token of the workflow. spork removes the token from the environment of `verify`, but this does not isolate it fully. Use `verify` only with an upstream that you trust.
 

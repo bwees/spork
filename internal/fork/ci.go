@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -12,7 +14,7 @@ import (
 )
 
 const (
-	issueTitle = "spork needs your help"
+	syncBranch = "spork/sync"
 	botName    = "github-actions[bot]"
 	botEmail   = "41898282+github-actions[bot]@users.noreply.github.com"
 )
@@ -31,24 +33,76 @@ func (f *Fork) CI(ctx context.Context, runner Runner) error {
 	)
 	defer func() { f.repo = local }()
 
-	result, err := f.Sync(ctx, true)
-	if err != nil {
-		if issue := f.github.OpenIssue(ctx, runner.Repo, issueTitle, issueBody(err)); issue != nil {
-			return errors.Join(err, fmt.Errorf("open an issue: %w", issue))
-		}
-		_, _ = fmt.Fprintf(f.log, "%v\n\nopened an issue on %s\n", err, runner.Repo)
-		return nil
-	}
 	origin := authenticated(f.repo, runner.Token)
-	if result.Landed {
+	head, err := f.repo.Run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	result, err := f.sync(ctx, true, true)
+	var unverified *VerifyError
+	if errors.As(err, &unverified) {
+		result, err = f.Continue(ctx, false)
+	}
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(result.Conflicts) > 0 || unverified != nil:
+		if err := f.propose(ctx, origin, runner, head, result); err != nil {
+			return err
+		}
+		if _, err := f.repo.Run(ctx, "reset", "--quiet", "--keep", head); err != nil {
+			return err
+		}
+	case result.Landed:
 		if _, err := origin.Run(ctx, "push", "--quiet", "origin", "HEAD:refs/heads/"+runner.Branch); err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(f.log, "synced to %s\n", result.Point)
+		f.logf("synced to %s", result.Point)
+		fallthrough
+	default:
+		if err := f.github.ClosePull(ctx, runner.Repo, syncBranch); err != nil {
+			return err
+		}
 	}
-	if err := f.github.CloseIssue(ctx, runner.Repo, issueTitle); err != nil {
-		_, _ = fmt.Fprintf(f.log, "could not close the issue: %v\n", err)
+	return f.publish(ctx, origin, runner)
+}
+
+func (f *Fork) propose(ctx context.Context, origin *git.Repo, runner Runner, head string, result Result) error {
+	config, _, err := f.load()
+	if err != nil {
+		return err
 	}
+	open, err := f.github.HasPull(ctx, runner.Repo, syncBranch)
+	if err != nil {
+		return err
+	}
+	if open {
+		const local = "refs/spork/proposed"
+		if _, err := origin.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+syncBranch+":"+local); err != nil {
+			return err
+		}
+		proposed, err := f.repo.Run(ctx, "log", "-1", "--format=%an %P", local)
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(proposed, botName+" "+head) {
+			f.logf("left the open pull request as it is, because it has other commits")
+			return nil
+		}
+	}
+	if _, err := origin.Run(ctx, "push", "--quiet", "--force", "origin", "HEAD:refs/heads/"+syncBranch); err != nil {
+		return err
+	}
+	title := syncSubject(config, result.Point)
+	if err := f.github.OpenPull(ctx, runner.Repo, syncBranch, runner.Branch, title, pullBody(result)); err != nil {
+		return err
+	}
+	f.logf("opened a pull request: %s", title)
+	return nil
+}
+
+func (f *Fork) publish(ctx context.Context, origin *git.Repo, runner Runner) error {
 	config, _, err := f.load()
 	if err != nil || config.Release == nil {
 		return err
@@ -57,11 +111,15 @@ func (f *Fork) CI(ctx context.Context, runner Runner) error {
 	if err != nil || !created {
 		return err
 	}
-	_, _ = fmt.Fprintf(f.log, "released %s\n", tag)
+	f.logf("released %s", tag)
 	if config.Release.Workflow == "" {
 		return nil
 	}
 	return f.github.Dispatch(ctx, runner.Repo, config.Release.Workflow, tag)
+}
+
+func (f *Fork) logf(format string, args ...any) {
+	_, _ = fmt.Fprintf(f.log, format+"\n", args...)
 }
 
 func (f *Fork) Release(ctx context.Context) (string, bool, error) {
@@ -82,6 +140,19 @@ func (f *Fork) release(ctx context.Context, origin *git.Repo) (string, bool, err
 	prefix := lock.Tag + "."
 	if config.Release != nil {
 		prefix = config.Release.Prefix + prefix
+	}
+	patches, err := f.repo.Lines(ctx, "ls-files", "--", Dir+"/**.patch")
+	if err != nil {
+		return "", false, err
+	}
+	for _, file := range patches {
+		patch, err := os.ReadFile(filepath.Join(f.repo.Dir, file))
+		if err != nil {
+			return "", false, err
+		}
+		if strings.Contains(string(patch), "\n+"+conflictMarker) {
+			return "", false, fmt.Errorf("%s has conflict markers, so there is no release", file)
+		}
 	}
 	refs, err := origin.Lines(ctx, "ls-remote", "--refs", "--tags", "origin", "refs/tags/"+prefix+"*")
 	if err != nil {
@@ -119,16 +190,24 @@ func authenticated(repo *git.Repo, token string) *git.Repo {
 	)
 }
 
-func issueBody(err error) string {
-	var conflict *ConflictError
-	var verify *VerifyError
-	switch {
-	case errors.As(err, &conflict):
-		return fmt.Sprintf("`%s` conflicts with upstream %s:\n\n- `%s`\n\n```sh\ngit pull\nspork sync\n# fix the files that spork names\nspork continue\ngit push\n```",
-			conflict.Patch, conflict.Point, strings.Join(conflict.Files, "`\n- `"))
-	case errors.As(err, &verify):
-		return fmt.Sprintf("The patches apply to upstream %s, but `verify` failed.\n\n```sh\ngit pull\nspork sync\nspork continue --no-verify\n# fix the code\nspork save <patch>\ngit commit -a\ngit push\n```", verify.Point)
-	default:
-		return fmt.Sprintf("The sync failed:\n\n```\n%v\n```", err)
+func pullBody(result Result) string {
+	var body, saves strings.Builder
+	if len(result.Conflicts) == 0 {
+		body.WriteString("The patches apply, but `verify` failed. Fix the code on this branch, then save it in the correct patch.\n")
+		saves.WriteString("spork save <patch>\n")
+	} else {
+		body.WriteString("Fix the conflict markers on this branch, then save each patch.\n")
 	}
+	for _, conflict := range result.Conflicts {
+		fmt.Fprintf(&body, "\n`%s` conflicts in:\n\n- `%s`\n", conflict.Patch, strings.Join(conflict.Files, "`\n- `"))
+		saves.WriteString("spork save " + conflict.Patch)
+		if len(result.Conflicts) > 1 {
+			for _, file := range conflict.Files {
+				saves.WriteString(" " + shellQuote(file))
+			}
+		}
+		saves.WriteString("\n")
+	}
+	fmt.Fprintf(&body, "\n```sh\ngit fetch && git switch %s\n# fix the files\n%sgit add -A && git commit -m \"fix: resolve the conflicts\" && git push\n```\n", syncBranch, saves.String())
+	return body.String()
 }

@@ -19,8 +19,9 @@ type GitHub interface {
 	LatestRelease(ctx context.Context, repo string) (string, error)
 	Releases(ctx context.Context, repo string) ([]string, error)
 	Dispatch(ctx context.Context, repo, workflow, ref string) error
-	OpenIssue(ctx context.Context, repo, title, body string) error
-	CloseIssue(ctx context.Context, repo, title string) error
+	HasPull(ctx context.Context, repo, branch string) (bool, error)
+	OpenPull(ctx context.Context, repo, branch, base, title, body string) error
+	ClosePull(ctx context.Context, repo, branch string) error
 }
 
 type Fork struct {

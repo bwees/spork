@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/cli/go-gh/v2/pkg/api"
 )
@@ -19,10 +21,8 @@ type release struct {
 	Draft   bool   `json:"draft"`
 }
 
-type issue struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	Body   string `json:"body"`
+type pull struct {
+	Number int `json:"number"`
 }
 
 func (Client) Parent(ctx context.Context, repo string) (string, error) {
@@ -62,44 +62,44 @@ func (Client) Dispatch(ctx context.Context, repo, workflow, ref string) error {
 	return call(ctx, http.MethodPost, path, map[string]string{"ref": ref}, nil)
 }
 
-func (Client) OpenIssue(ctx context.Context, repo, title, body string) error {
-	open, err := findIssue(ctx, repo, title)
+func (Client) HasPull(ctx context.Context, repo, branch string) (bool, error) {
+	open, err := findPull(ctx, repo, branch)
+	return open != nil, err
+}
+
+func (Client) OpenPull(ctx context.Context, repo, branch, base, title, body string) error {
+	open, err := findPull(ctx, repo, branch)
 	if err != nil {
 		return err
 	}
-	content := map[string]string{"title": title, "body": body}
-	if open == nil {
-		return call(ctx, http.MethodPost, "repos/"+repo+"/issues", content, nil)
+	content := map[string]any{"title": title, "body": body, "base": base}
+	if open != nil {
+		return call(ctx, http.MethodPatch, pullPath(repo, open), content, nil)
 	}
-	if open.Body == body {
-		return nil
-	}
-	return call(ctx, http.MethodPatch, issuePath(repo, open), content, nil)
+	content["head"], content["draft"] = branch, true
+	return call(ctx, http.MethodPost, "repos/"+repo+"/pulls", content, nil)
 }
 
-func (Client) CloseIssue(ctx context.Context, repo, title string) error {
-	open, err := findIssue(ctx, repo, title)
+func (Client) ClosePull(ctx context.Context, repo, branch string) error {
+	open, err := findPull(ctx, repo, branch)
 	if err != nil || open == nil {
 		return err
 	}
-	return call(ctx, http.MethodPatch, issuePath(repo, open), map[string]string{"state": "closed"}, nil)
+	return call(ctx, http.MethodPatch, pullPath(repo, open), map[string]string{"state": "closed"}, nil)
 }
 
-func issuePath(repo string, i *issue) string {
-	return fmt.Sprintf("repos/%s/issues/%d", repo, i.Number)
+func pullPath(repo string, p *pull) string {
+	return fmt.Sprintf("repos/%s/pulls/%d", repo, p.Number)
 }
 
-func findIssue(ctx context.Context, repo, title string) (*issue, error) {
-	var issues []issue
-	if err := call(ctx, http.MethodGet, "repos/"+repo+"/issues?state=open&per_page=100", nil, &issues); err != nil {
+func findPull(ctx context.Context, repo, branch string) (*pull, error) {
+	owner, _, _ := strings.Cut(repo, "/")
+	query := url.Values{"state": {"open"}, "head": {owner + ":" + branch}}
+	var pulls []pull
+	if err := call(ctx, http.MethodGet, "repos/"+repo+"/pulls?"+query.Encode(), nil, &pulls); err != nil || len(pulls) == 0 {
 		return nil, err
 	}
-	for _, i := range issues {
-		if i.Title == title {
-			return &i, nil
-		}
-	}
-	return nil, nil
+	return &pulls[0], nil
 }
 
 func call(ctx context.Context, method, path string, body, into any) error {

@@ -17,7 +17,7 @@ const baseCode = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n"
 
 type fakeGitHub struct {
 	latest     string
-	issues     map[string]string
+	pulls      map[string]string
 	dispatched []string
 }
 
@@ -30,12 +30,16 @@ func (g *fakeGitHub) Dispatch(_ context.Context, _, workflow, ref string) error 
 	g.dispatched = append(g.dispatched, workflow+"@"+ref)
 	return nil
 }
-func (g *fakeGitHub) OpenIssue(_ context.Context, _, title, body string) error {
-	g.issues[title] = body
+func (g *fakeGitHub) HasPull(_ context.Context, _, branch string) (bool, error) {
+	_, open := g.pulls[branch]
+	return open, nil
+}
+func (g *fakeGitHub) OpenPull(_ context.Context, _, branch, _, title, body string) error {
+	g.pulls[branch] = title + "\n" + body
 	return nil
 }
-func (g *fakeGitHub) CloseIssue(_ context.Context, _, title string) error {
-	delete(g.issues, title)
+func (g *fakeGitHub) ClosePull(_ context.Context, _, branch string) error {
+	delete(g.pulls, branch)
 	return nil
 }
 
@@ -76,7 +80,7 @@ func newWorld(t *testing.T) *world {
 	t.Helper()
 	t.Parallel()
 	home := t.TempDir()
-	w := &world{T: t, upstream: filepath.Join(home, "upstream"), dir: filepath.Join(home, "my fork"), github: &fakeGitHub{issues: map[string]string{}}}
+	w := &world{T: t, upstream: filepath.Join(home, "upstream"), dir: filepath.Join(home, "my fork"), github: &fakeGitHub{pulls: map[string]string{}}}
 
 	w.git(home, "init", "--quiet", "--initial-branch=main", w.upstream)
 	w.write(w.upstream, "code.txt", baseCode)
@@ -134,7 +138,7 @@ func (w *world) read(dir, name string) string {
 func (w *world) release(tag string) {
 	w.Helper()
 	w.git(w.upstream, "add", "--all")
-	w.git(w.upstream, "commit", "--quiet", "--message", tag)
+	w.git(w.upstream, "commit", "--quiet", "--allow-empty", "--message", tag)
 	w.git(w.upstream, "tag", tag)
 	w.github.latest = tag
 }
@@ -368,36 +372,97 @@ func TestDropRemovesThePatchAndItsChanges(t *testing.T) {
 	}
 }
 
-func TestCIReleasesEachChangeOnceAndReportsConflicts(t *testing.T) {
+func (w *world) ci() {
+	w.Helper()
+	w.ok(w.fork.CI(w.Context(), Runner{Repo: "me/fork", Branch: "main", Token: "token"}))
+}
+
+func (w *world) remote(branch string) string {
+	w.Helper()
+	commit, _, _ := strings.Cut(w.git(w.dir, "ls-remote", "origin", "refs/heads/"+branch), "\t")
+	return commit
+}
+
+func TestCIPushesACleanSyncAndReleasesEachChangeOnce(t *testing.T) {
 	w := newWorld(t)
 	w.configure(func(c *Config) { c.Release = &Release{Prefix: "mac-", Workflow: "release.yml"} })
 	w.edit(w.dir, "two\n", "two mine\n")
 	w.save("second-line", SaveOptions{})
 	w.git(w.dir, "push", "--quiet", "origin", "main")
-	runner := Runner{Repo: "me/fork", Branch: "main", Token: "token"}
-	w.github.issues[issueTitle] = "old"
 
-	w.ok(w.fork.CI(t.Context(), runner))
-	w.ok(w.fork.CI(t.Context(), runner))
+	w.ci()
+	w.ci()
 	w.edit(w.dir, "two mine\n", "two mine again\n")
 	w.save("second-line", SaveOptions{})
-	w.ok(w.fork.CI(t.Context(), runner))
+	w.ci()
 	w.edit(w.upstream, "nine\n", "NINE\n")
 	w.release("v2")
-	w.ok(w.fork.CI(t.Context(), runner))
+	w.ci()
 	want := []string{"release.yml@mac-v1.1", "release.yml@mac-v1.2", "release.yml@mac-v2.1"}
-	if !slices.Equal(w.github.dispatched, want) || len(w.github.issues) != 0 {
-		t.Fatalf("dispatched %v, issues %v", w.github.dispatched, w.github.issues)
+	if !slices.Equal(w.github.dispatched, want) {
+		t.Fatalf("dispatched %v", w.github.dispatched)
 	}
-	if w.git(w.dir, "rev-parse", "HEAD") != w.git(w.dir, "ls-remote", "origin", "refs/heads/main")[:40] {
+	if w.git(w.dir, "rev-parse", "HEAD") != w.remote("main") {
 		t.Fatal("the sync was not pushed")
 	}
+}
 
+func TestCIProposesAConflictAsAPullRequest(t *testing.T) {
+	w := newWorld(t)
+	w.edit(w.dir, "two\n", "two mine\n")
+	w.save("second-line", SaveOptions{})
+	w.git(w.dir, "push", "--quiet", "origin", "main")
+	main := w.remote("main")
 	w.edit(w.upstream, "two\n", "two theirs\n")
-	w.release("v3")
-	w.ok(w.fork.CI(t.Context(), runner))
-	if body := w.github.issues[issueTitle]; !strings.Contains(body, "second-line") || !strings.Contains(body, "code.txt") {
-		t.Fatalf("issue %q", body)
+	w.release("v2")
+
+	w.ci()
+	if body := w.github.pulls[syncBranch]; !strings.Contains(body, "to v2") || !strings.Contains(body, "- `code.txt`") {
+		t.Fatalf("pull request %q", body)
+	}
+	if w.remote("main") != main || w.git(w.dir, "rev-parse", "HEAD") != main {
+		t.Fatal("the conflict reached main")
+	}
+	w.release("v3-empty")
+	w.ci()
+	if !strings.Contains(w.github.pulls[syncBranch], "to v3-empty") {
+		t.Fatal("the pull request did not move to the new release")
+	}
+
+	w.git(w.dir, "fetch", "--quiet", "origin")
+	w.git(w.dir, "switch", "--quiet", syncBranch)
+	if _, _, err := w.fork.Release(t.Context()); err == nil || !strings.Contains(err.Error(), "conflict markers") {
+		t.Fatalf("released conflict markers: %v", err)
+	}
+	merged := strings.Replace(baseCode, "two", "two theirs and mine", 1)
+	w.write(w.dir, "code.txt", merged)
+	w.save("second-line", SaveOptions{})
+	w.git(w.dir, "push", "--quiet")
+	fixed := w.remote(syncBranch)
+	w.git(w.dir, "switch", "--quiet", "main")
+	w.ci()
+	if w.remote(syncBranch) != fixed {
+		t.Fatal("the fix was overwritten")
+	}
+
+	w.git(w.dir, "merge", "--quiet", "--squash", "origin/"+syncBranch)
+	w.commitAll()
+	w.ci()
+	w.wantCode(merged)
+	if len(w.github.pulls) != 0 {
+		t.Fatal("the pull request is still open")
+	}
+}
+
+func TestCIProposesAFailedVerifyAsAPullRequest(t *testing.T) {
+	w := newWorld(t)
+	w.configure(func(c *Config) { c.Verify = "false" })
+	w.edit(w.upstream, "nine\n", "NINE\n")
+	w.release("v2")
+
+	w.ci()
+	if body := w.github.pulls[syncBranch]; !strings.Contains(body, "`verify` failed") {
+		t.Fatalf("pull request %q", body)
 	}
 }
 

@@ -145,6 +145,10 @@ func (f *Fork) Drop(ctx context.Context, id string, verify bool) (Result, error)
 }
 
 func (f *Fork) Sync(ctx context.Context, verify bool) (Result, error) {
+	return f.sync(ctx, verify, false)
+}
+
+func (f *Fork) sync(ctx context.Context, verify, keepMarkers bool) (Result, error) {
 	config, lock, stack, err := f.prepare(ctx)
 	if err != nil {
 		return Result{}, err
@@ -163,10 +167,16 @@ func (f *Fork) Sync(ctx context.Context, verify bool) (Result, error) {
 	}
 	return f.replay(ctx, operation{
 		Kind:    kindSync,
-		Subject: fmt.Sprintf("chore: sync %s to %s", config.Upstream, latest),
+		Subject: syncSubject(config, latest),
 		Target:  latest,
 		Patches: lock.Patches,
+
+		KeepMarkers: keepMarkers,
 	}, lock, stack, verify)
+}
+
+func syncSubject(config Config, point Point) string {
+	return fmt.Sprintf("chore: sync %s to %s", config.Upstream, point)
 }
 
 func (f *Fork) prepare(ctx context.Context) (Config, Lock, []string, error) {
