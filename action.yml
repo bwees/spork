@@ -13,7 +13,7 @@ runs:
     - shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
-        VERSION: 0.0.0 # x-release-please-version
+        VERSION: 0.1.0 # x-release-please-version
       run: |
         os="$(uname -s | tr '[:upper:]' '[:lower:]')"
         arch="$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo amd64)"
