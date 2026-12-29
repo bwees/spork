@@ -72,7 +72,7 @@ The files in `.github/workflows` belong to the fork. spork does not change them,
 
 ## GitHub Actions
 
-`spork init` writes `.github/workflows/spork.yml`. It runs every 6 hours, and when you push a change to `.spork`. A clean sync goes directly to the default branch.
+`spork init` writes `.github/workflows/spork.yml`. It runs every 24 hours, and when you push a change to `.spork`. A clean sync goes directly to the default branch.
 
 If a patch conflicts or `verify` fails, the Action opens a draft pull request from the `spork/sync` branch. Fix the code on that branch, and save it in the patch:
 
