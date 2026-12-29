@@ -35,6 +35,7 @@ type Config struct {
 
 type Release struct {
 	Prefix   string `yaml:"prefix,omitempty"`
+	Exact    bool   `yaml:"exact,omitempty"`
 	Workflow string `yaml:"workflow,omitempty"`
 }
 

@@ -407,6 +407,26 @@ func TestCIPushesACleanSyncAndReleasesEachChangeOnce(t *testing.T) {
 	}
 }
 
+func TestAnExactReleaseUsesTheUpstreamTagOnce(t *testing.T) {
+	w := newWorld(t)
+	w.configure(func(c *Config) { c.Release = &Release{Exact: true} })
+	if _, _, err := w.fork.Release(t.Context()); err == nil || !strings.Contains(err.Error(), "upstream tag v1") {
+		t.Fatalf("error %v, want a refusal to use the tag of upstream", err)
+	}
+	w.git(w.dir, "push", "--quiet", "origin", ":refs/tags/v1")
+
+	for _, want := range []bool{true, false} {
+		tag, created, err := w.fork.Release(t.Context())
+		if err != nil || tag != "v1" || created != want {
+			t.Fatalf("released %s, created %v, error %v, want created %v", tag, created, err, want)
+		}
+		if created {
+			w.edit(w.dir, "two\n", "two mine\n")
+			w.save("second-line", SaveOptions{})
+		}
+	}
+}
+
 func TestCIProposesAConflictAsAPullRequest(t *testing.T) {
 	w := newWorld(t)
 	w.edit(w.dir, "two\n", "two mine\n")
@@ -472,10 +492,13 @@ func TestInitFindsTheReleaseThatTheForkIsBuiltOn(t *testing.T) {
 	w.edit(w.upstream, "nine\n", "NINE\n")
 	w.release("v1.1")
 	w.git(w.dir, "fetch", "--quiet", w.upstream, "refs/tags/v1.1")
-	w.git(w.dir, "checkout", "--quiet", "-B", "main", "FETCH_HEAD")
+	w.git(w.dir, "checkout", "--quiet", "-B", "setup", "FETCH_HEAD")
 	w.git(w.upstream, "checkout", "--quiet", "main")
 
 	w.ok(w.fork.Init(t.Context(), InitOptions{Upstream: w.upstream, Version: "v0"}))
+	if got := w.read(w.dir, workflowFile); !strings.Contains(got, "branches: [main]") {
+		t.Fatalf("workflow:\n%s", got)
+	}
 	if got := w.lock().Tag; got != "v1.1" {
 		t.Fatalf("base %s, want v1.1", got)
 	}

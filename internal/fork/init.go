@@ -37,7 +37,7 @@ func (f *Fork) Init(ctx context.Context, options InitOptions) error {
 	if err != nil {
 		return err
 	}
-	branch, err := f.repo.Run(ctx, "branch", "--show-current")
+	branch, err := f.defaultBranch(ctx, "origin")
 	if err != nil {
 		return err
 	}
@@ -75,12 +75,12 @@ func (f *Fork) detect(ctx context.Context, config *Config) error {
 		config.Follow = followReleases
 		return nil
 	}
-	config.Follow, err = f.defaultBranch(ctx, *config)
+	config.Follow, err = f.defaultBranch(ctx, config.url())
 	return err
 }
 
-func (f *Fork) defaultBranch(ctx context.Context, config Config) (string, error) {
-	head, err := f.repo.Run(ctx, "ls-remote", "--symref", config.url(), "HEAD")
+func (f *Fork) defaultBranch(ctx context.Context, remote string) (string, error) {
+	head, err := f.repo.Run(ctx, "ls-remote", "--symref", remote, "HEAD")
 	if err != nil {
 		return "", err
 	}
@@ -100,7 +100,7 @@ func (f *Fork) findBase(ctx context.Context, config Config, ref string) (Point, 
 		commit, err := f.repo.Run(ctx, "rev-parse", ref+"^{commit}")
 		return Point{Commit: commit}, err
 	}
-	branch, err := f.defaultBranch(ctx, config)
+	branch, err := f.defaultBranch(ctx, config.url())
 	if err != nil {
 		return Point{}, err
 	}

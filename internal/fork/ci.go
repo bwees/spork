@@ -137,9 +137,9 @@ func (f *Fork) release(ctx context.Context, origin *git.Repo) (string, bool, err
 	if lock.Tag == "" {
 		return "", false, errors.New("a release needs an upstream tag: set `follow` to releases or a tag pattern")
 	}
-	prefix := lock.Tag + "."
+	var settings Release
 	if config.Release != nil {
-		prefix = config.Release.Prefix + prefix
+		settings = *config.Release
 	}
 	patches, err := f.repo.Lines(ctx, "ls-files", "--", Dir+"/**.patch")
 	if err != nil {
@@ -154,30 +154,54 @@ func (f *Fork) release(ctx context.Context, origin *git.Repo) (string, bool, err
 			return "", false, fmt.Errorf("%s has conflict markers, so there is no release", file)
 		}
 	}
-	refs, err := origin.Lines(ctx, "ls-remote", "--refs", "--tags", "origin", "refs/tags/"+prefix+"*")
+	last, next, err := releaseTags(ctx, origin, settings, lock.Tag)
 	if err != nil {
 		return "", false, err
 	}
-	last := 0
-	for _, ref := range refs {
-		_, name, _ := strings.Cut(ref, "refs/tags/"+prefix)
-		if n, err := strconv.Atoi(name); err == nil {
-			last = max(last, n)
-		}
-	}
-	if last > 0 {
-		tag := prefix + strconv.Itoa(last)
-		if _, err := origin.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/tags/"+tag+":refs/spork/released"); err != nil {
+	if last != "" {
+		const released = "refs/spork/released"
+		if _, err := origin.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/tags/"+last+":"+released); err != nil {
 			return "", false, err
 		}
-		same, err := f.repo.Test(ctx, "diff", "--quiet", "refs/spork/released", "HEAD", "--", Dir, ":(exclude)"+Dir+"/"+configFile, ":(exclude,glob)"+Dir+"/**/"+intentFile)
+		if settings.Exact {
+			if _, err := f.repo.Run(ctx, "cat-file", "-e", released+":"+Dir+"/"+lockFile); err != nil {
+				return "", false, fmt.Errorf("origin has the upstream tag %s: delete it there, or set `release.prefix`", last)
+			}
+			return last, false, nil
+		}
+		same, err := f.repo.Test(ctx, "diff", "--quiet", released, "HEAD", "--", Dir, ":(exclude)"+Dir+"/"+configFile, ":(exclude,glob)"+Dir+"/**/"+intentFile)
 		if err != nil || same {
-			return tag, false, err
+			return last, false, err
 		}
 	}
-	tag := prefix + strconv.Itoa(last+1)
-	_, err = origin.Run(ctx, "push", "--quiet", "origin", "HEAD:refs/tags/"+tag)
-	return tag, err == nil, err
+	_, err = origin.Run(ctx, "push", "--quiet", "origin", "HEAD:refs/tags/"+next)
+	return next, err == nil, err
+}
+
+func releaseTags(ctx context.Context, origin *git.Repo, settings Release, upstream string) (last, next string, err error) {
+	name := settings.Prefix + upstream
+	pattern := name + ".*"
+	if settings.Exact {
+		pattern = name
+	}
+	refs, err := origin.Lines(ctx, "ls-remote", "--refs", "--tags", "origin", "refs/tags/"+pattern)
+	if err != nil {
+		return "", "", err
+	}
+	if settings.Exact {
+		if len(refs) > 0 {
+			last = name
+		}
+		return last, name, nil
+	}
+	highest := 0
+	for _, ref := range refs {
+		_, suffix, _ := strings.Cut(ref, "refs/tags/"+name+".")
+		if n, err := strconv.Atoi(suffix); err == nil && n > highest {
+			highest, last = n, name+"."+suffix
+		}
+	}
+	return last, name + "." + strconv.Itoa(highest+1), nil
 }
 
 func authenticated(repo *git.Repo, token string) *git.Repo {
