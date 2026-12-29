@@ -1,0 +1,20 @@
+[tools]
+go = "1.27.5"
+golangci-lint = "2.14.0"
+goreleaser = "2.18.3"
+
+[tasks.test]
+description = "Run the tests"
+run = "go test ./..."
+
+[tasks.lint]
+description = "Vet and lint the code"
+run = ["go vet ./...", "golangci-lint run ./..."]
+
+[tasks.format]
+description = "Format the code"
+run = "gofmt -w ."
+
+[tasks.release]
+description = "Publish a release with GoReleaser"
+run = "goreleaser release --clean"

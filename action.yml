@@ -1,0 +1,21 @@
+name: spork
+description: Keep your changes on top of upstream
+branding:
+  icon: git-merge
+  color: green
+inputs:
+  token:
+    description: Token that pushes, opens issues, and starts the release workflow
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        VERSION: 0.0.0 # x-release-please-version
+      run: |
+        os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        arch="$([ "$RUNNER_ARCH" = ARM64 ] && echo arm64 || echo amd64)"
+        curl -fsSL "https://github.com/bwees/spork/releases/download/v$VERSION/spork_${os}_${arch}.tar.gz" | tar -xz -C "$RUNNER_TEMP" spork
+        "$RUNNER_TEMP/spork" ci
