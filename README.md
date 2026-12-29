@@ -10,7 +10,7 @@ spork saves each of your changes as a patch in the fork. When upstream publishes
 mise use -g github:bwees/spork
 ```
 
-spork needs Git 2.40 or later. It uses the sign-in of the `gh` CLI.
+spork needs Git 2.41 or later. It uses the sign-in of the `gh` CLI.
 
 ## Set up a fork
 

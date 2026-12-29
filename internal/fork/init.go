@@ -112,26 +112,31 @@ func (f *Fork) findBase(ctx context.Context, config Config, ref string) (Point, 
 	if err != nil {
 		return Point{}, fmt.Errorf("this branch shares no history with %s: %w", config.Upstream, err)
 	}
-	tag, err := f.repo.Run(ctx, "for-each-ref", "--merged=HEAD", "--sort=-creatordate", "--count=1", "--format=%(refname)", localTags)
-	if err != nil || tag == "" {
-		return Point{Commit: shared}, err
-	}
-	fromTag, err := f.commitsSince(ctx, tag)
+	fromShared, err := f.repo.Run(ctx, "rev-list", "--count", shared+"..HEAD")
 	if err != nil {
 		return Point{}, err
 	}
-	fromShared, err := f.commitsSince(ctx, shared)
-	if err != nil || fromShared < fromTag {
-		return Point{Commit: shared}, err
-	}
-	commit, err := f.repo.Run(ctx, "rev-parse", tag+"^{commit}")
-	return Point{Tag: strings.TrimPrefix(tag, localTags), Commit: commit}, err
-}
-
-func (f *Fork) commitsSince(ctx context.Context, ref string) (int, error) {
-	count, err := f.repo.Run(ctx, "rev-list", "--count", ref+"..HEAD")
+	nearest, err := strconv.Atoi(fromShared)
 	if err != nil {
-		return 0, err
+		return Point{}, err
 	}
-	return strconv.Atoi(count)
+	tags, err := f.repo.Lines(ctx, "for-each-ref", "--merged=HEAD", "--format=%(ahead-behind:HEAD) %(refname)", localTags)
+	if err != nil {
+		return Point{}, err
+	}
+	base := Point{Commit: shared}
+	for _, line := range tags {
+		var ahead, behind int
+		var tag string
+		if _, err := fmt.Sscan(line, &ahead, &behind, &tag); err != nil {
+			return Point{}, err
+		}
+		if behind < nearest || behind == nearest && base.Tag == "" {
+			nearest, base.Tag = behind, strings.TrimPrefix(tag, localTags)
+		}
+	}
+	if base.Tag != "" {
+		base.Commit, err = f.repo.Run(ctx, "rev-parse", localTags+base.Tag+"^{commit}")
+	}
+	return base, err
 }
