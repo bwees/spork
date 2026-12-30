@@ -19,6 +19,7 @@ type GitHub interface {
 	LatestRelease(ctx context.Context, repo string) (string, error)
 	Releases(ctx context.Context, repo string) ([]string, error)
 	Dispatch(ctx context.Context, repo, workflow, ref string) error
+	LastRunFailed(ctx context.Context, repo, workflow, ref string) (bool, error)
 	HasPull(ctx context.Context, repo, branch string) (bool, error)
 	OpenPull(ctx context.Context, repo, branch, base, title, body string) error
 	ClosePull(ctx context.Context, repo, branch string) error

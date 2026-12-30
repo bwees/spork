@@ -21,6 +21,14 @@ type release struct {
 	Draft   bool   `json:"draft"`
 }
 
+const failure = "failure"
+
+type workflowRuns struct {
+	Runs []struct {
+		Conclusion string `json:"conclusion"`
+	} `json:"workflow_runs"`
+}
+
 type pull struct {
 	Number int `json:"number"`
 }
@@ -60,6 +68,14 @@ func (Client) Releases(ctx context.Context, repo string) ([]string, error) {
 func (Client) Dispatch(ctx context.Context, repo, workflow, ref string) error {
 	path := fmt.Sprintf("repos/%s/actions/workflows/%s/dispatches", repo, workflow)
 	return call(ctx, http.MethodPost, path, map[string]string{"ref": ref}, nil)
+}
+
+func (Client) LastRunFailed(ctx context.Context, repo, workflow, ref string) (bool, error) {
+	query := url.Values{"branch": {ref}, "per_page": {"1"}}
+	path := fmt.Sprintf("repos/%s/actions/workflows/%s/runs?%s", repo, workflow, query.Encode())
+	var last workflowRuns
+	err := call(ctx, http.MethodGet, path, nil, &last)
+	return len(last.Runs) > 0 && last.Runs[0].Conclusion == failure, err
 }
 
 func (Client) HasPull(ctx context.Context, repo, branch string) (bool, error) {

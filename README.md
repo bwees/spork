@@ -64,7 +64,7 @@ release:
 
 - `follow`: `releases`, a tag pattern such as `v*-beta*`, or a branch.
 - `verify`: a command that must pass before a sync lands.
-- `release`: remove it if you do not publish releases. After each new tag, the Action starts `workflow` on that tag, so this workflow needs a `workflow_dispatch` trigger.
+- `release`: remove it if you do not publish releases. After each new tag, the Action starts `workflow` on that tag, so this workflow needs a `workflow_dispatch` trigger. If the workflow fails, the next run of the Action starts it again.
   - Tags have the format `<prefix><upstream tag>.<n>`, such as `mac-v2.2.0.1`. When a patch changes, `n` increases.
   - With `exact: true`, the tag is `<prefix><upstream tag>`, such as `mac-v2.2.0`. Then there is one release for each upstream release, and a changed patch waits for the next one.
 

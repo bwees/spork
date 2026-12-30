@@ -108,14 +108,24 @@ func (f *Fork) publish(ctx context.Context, origin *git.Repo, runner Runner) err
 		return err
 	}
 	tag, created, err := f.release(ctx, origin)
-	if err != nil || !created {
+	if err != nil {
 		return err
 	}
-	f.logf("released %s", tag)
-	if config.Release.Workflow == "" {
+	if created {
+		f.logf("released %s", tag)
+	}
+	workflow := config.Release.Workflow
+	if workflow == "" {
 		return nil
 	}
-	return f.github.Dispatch(ctx, runner.Repo, config.Release.Workflow, tag)
+	if !created {
+		failed, err := f.github.LastRunFailed(ctx, runner.Repo, workflow, tag)
+		if err != nil || !failed {
+			return err
+		}
+		f.logf("started %s again, because it failed on %s", workflow, tag)
+	}
+	return f.github.Dispatch(ctx, runner.Repo, workflow, tag)
 }
 
 func (f *Fork) logf(format string, args ...any) {

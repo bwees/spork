@@ -19,6 +19,7 @@ type fakeGitHub struct {
 	latest     string
 	pulls      map[string]string
 	dispatched []string
+	failed     bool
 }
 
 func (g *fakeGitHub) Parent(context.Context, string) (string, error)        { return "", nil }
@@ -29,6 +30,9 @@ func (g *fakeGitHub) Releases(context.Context, string) ([]string, error) {
 func (g *fakeGitHub) Dispatch(_ context.Context, _, workflow, ref string) error {
 	g.dispatched = append(g.dispatched, workflow+"@"+ref)
 	return nil
+}
+func (g *fakeGitHub) LastRunFailed(context.Context, string, string, string) (bool, error) {
+	return g.failed, nil
 }
 func (g *fakeGitHub) HasPull(_ context.Context, _, branch string) (bool, error) {
 	_, open := g.pulls[branch]
@@ -404,6 +408,22 @@ func TestCIPushesACleanSyncAndReleasesEachChangeOnce(t *testing.T) {
 	}
 	if w.git(w.dir, "rev-parse", "HEAD") != w.remote("main") {
 		t.Fatal("the sync was not pushed")
+	}
+}
+
+func TestCIStartsAFailedReleaseWorkflowAgain(t *testing.T) {
+	w := newWorld(t)
+	w.configure(func(c *Config) { c.Release = &Release{Workflow: "release.yml"} })
+	w.edit(w.dir, "two\n", "two mine\n")
+	w.save("second-line", SaveOptions{})
+	w.git(w.dir, "push", "--quiet", "origin", "main")
+
+	w.ci()
+	w.github.failed = true
+	w.ci()
+	want := []string{"release.yml@v1.1", "release.yml@v1.1"}
+	if !slices.Equal(w.github.dispatched, want) {
+		t.Fatalf("dispatched %v", w.github.dispatched)
 	}
 }
 
